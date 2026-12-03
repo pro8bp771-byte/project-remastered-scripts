@@ -1,0 +1,359 @@
+-- ========================================================
+-- SCRIPT: AUTO FARM + MENU + NOTIFICAÇÃO
+-- ========================================================
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+-- CONFIGURAÇÕES PADRÃO
+local CONFIG = {
+    Enabled        = false,
+    SearchRadius   = 300,
+    AttackDistance = 8,
+    M1Cooldown     = 0.15,
+    UpdateDelay    = 0.5,
+    QuestTable     = "Bandit",
+    ToolName       = "Combat",
+    M1Remote       = "M1",
+    M1Args         = nil,
+}
+
+local CurrentTarget = nil
+local LastUpdate    = 0
+local LastM1        = 0
+local Notification  = nil
+
+-- ==================== NOTIFICAÇÃO ====================
+pcall(function()
+    local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+    local Mod = Remotes and Remotes:FindFirstChild("Notification") or ReplicatedStorage:FindFirstChild("Notification")
+    if Mod then
+        Notification = require(Mod)
+        Notification:Init(LocalPlayer)
+    end
+end)
+
+local function Notify(text, time)
+    if Notification and Notification.Notify then
+        pcall(function() Notification:Notify(text, time) end)
+    else
+        print("[Notify] " .. tostring(text))
+    end
+end
+
+-- ==================== FUNÇÕES LÓGICAS ====================
+local function GetCharacter()
+    local Character = LocalPlayer.Character
+    if not Character then return end
+    local Root = Character:FindFirstChild("HumanoidRootPart")
+    local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+    if not Root or not Humanoid or Humanoid.Health <= 0 then return end
+    return Character, Root, Humanoid
+end
+
+local function GetRemote(name)
+    local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+    if Remotes then
+        local r = Remotes:FindFirstChild(name)
+        if r then return r end
+    end
+    return ReplicatedStorage:FindFirstChild(name, true)
+end
+
+local QuestRequest = GetRemote("QuestRequest")
+
+local function EquipTool(toolName)
+    local Character = LocalPlayer.Character
+    if not Character then return end
+    local Backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if not Backpack then return end
+    local equipped = Character:FindFirstChild(toolName)
+    if equipped and equipped:IsA("Tool") then return equipped end
+    local tool = Backpack:FindFirstChild(toolName)
+    if tool and tool:IsA("Tool") then
+        local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+        if Humanoid then Humanoid:EquipTool(tool) return tool end
+    end
+end
+
+local function GetQuest()
+    if not QuestRequest then return nil end
+    local ok, res = pcall(function()
+        return QuestRequest:InvokeServer("GetQuest", { Table = CONFIG.QuestTable, Number = 1 })
+    end)
+    return ok and res or nil
+end
+
+local function StartQuest()
+    if not QuestRequest then return end
+    pcall(function()
+        QuestRequest:InvokeServer("StartQuest", { Table = CONFIG.QuestTable, Number = 1 })
+    end)
+end
+
+local function FindEnemy(name)
+    local Character, Root = GetCharacter()
+    if not Character then return end
+    local Enemies = workspace:FindFirstChild("Enemies")
+    if not Enemies then return end
+    local nearest, nearestDist = nil, CONFIG.SearchRadius
+    for _, Enemy in ipairs(Enemies:GetChildren()) do
+        local Hum = Enemy:FindFirstChildOfClass("Humanoid")
+        local ER = Enemy:FindFirstChild("HumanoidRootPart")
+        if Enemy.Name == name and Hum and ER and Hum.Health > 0 then
+            local d = (Root.Position - ER.Position).Magnitude
+            if d < nearestDist then nearest, nearestDist = Enemy, d end
+        end
+    end
+    return nearest
+end
+
+local function FireM1(target)
+    local remote = GetRemote(CONFIG.M1Remote)
+    if not remote then return end
+    local now = os.clock()
+    if now - LastM1 < CONFIG.M1Cooldown then return end
+    LastM1 = now
+    local tool = EquipTool(CONFIG.ToolName)
+    if not tool then return end
+    local targetHum = target and target:FindFirstChildOfClass("Humanoid")
+    local args = CONFIG.M1Args or (targetHum and { targetHum } or {})
+    pcall(function()
+        if remote:IsA("RemoteEvent") then remote:FireServer(table.unpack(args))
+        elseif remote:IsA("RemoteFunction") then remote:InvokeServer(table.unpack(args)) end
+    end)
+    pcall(function() tool:Activate() end)
+end
+
+local function Update()
+    if not CONFIG.Enabled then return end
+    local Character, Root = GetCharacter()
+    if not Character then return end
+    
+    local Quest = GetQuest()
+    if Quest then StartQuest() end
+    EquipTool(CONFIG.ToolName)
+    
+    local Target = FindEnemy(CONFIG.QuestTable)
+    CurrentTarget = Target
+    if not Target then return end
+    
+    local ER = Target:FindFirstChild("HumanoidRootPart")
+    if not ER then return end
+    local distance = (Root.Position - ER.Position).Magnitude
+    if distance > CONFIG.AttackDistance then
+        Character:PivotTo(CFrame.lookAt(ER.Position + Vector3.new(0, 0, 5), ER.Position))
+    end
+    FireM1(Target)
+end
+
+RunService.Heartbeat:Connect(function()
+    if os.clock() - LastUpdate < CONFIG.UpdateDelay then return end
+    LastUpdate = os.clock()
+    local ok, err = pcall(Update)
+    if not ok then warn("[AutoFarm] Update:", err) end
+end)
+
+-- ==================== UI / MENU ====================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "FarmMenu"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = PlayerGui
+
+-- Botão Flutuante para Abrir o Menu
+local ToggleBtn = Instance.new("TextButton")
+ToggleBtn.Name = "ToggleBtn"
+ToggleBtn.Parent = ScreenGui
+ToggleBtn.Size = UDim2.new(0, 120, 0, 40)
+ToggleBtn.Position = UDim2.new(0, 20, 0, 100)
+ToggleBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+ToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToggleBtn.Text = "Abrir Menu"
+ToggleBtn.Font = Enum.Font.GothamBold
+ToggleBtn.TextSize = 14
+ToggleBtn.BorderSizePixel = 0
+ToggleBtn.Active = true
+ToggleBtn.Draggable = true
+
+local UICorner = Instance.new("UICorner")
+UICorner.CornerRadius = UDim.new(0, 8)
+UICorner.Parent = ToggleBtn
+
+-- Painel Principal do Menu
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Parent = ScreenGui
+MainFrame.Size = UDim2.new(0, 300, 0, 400)
+MainFrame.Position = UDim2.new(0.5, -150, 0.5, -200)
+MainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+MainFrame.BorderSizePixel = 0
+MainFrame.Visible = false
+MainFrame.Active = true
+MainFrame.Draggable = true
+
+local UICorner2 = Instance.new("UICorner")
+UICorner2.CornerRadius = UDim.new(0, 10)
+UICorner2.Parent = MainFrame
+
+-- Título
+local Title = Instance.new("TextLabel")
+Title.Parent = MainFrame
+Title.Size = UDim2.new(1, 0, 0, 40)
+Title.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+Title.Text = "Auto Farm Menu"
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 16
+Title.BorderSizePixel = 0
+
+local UICorner3 = Instance.new("UICorner")
+UICorner3.CornerRadius = UDim.new(0, 10)
+UICorner3.Parent = Title
+
+-- Botão de Fechar
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Parent = Title
+CloseBtn.Size = UDim2.new(0, 40, 0, 40)
+CloseBtn.Position = UDim2.new(1, -40, 0, 0)
+CloseBtn.BackgroundTransparency = 1
+CloseBtn.Text = "X"
+CloseBtn.TextColor3 = Color3.fromRGB(255, 80, 80)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 16
+
+-- Botão Ligar/Desligar
+local ToggleFarm = Instance.new("TextButton")
+ToggleFarm.Parent = MainFrame
+ToggleFarm.Size = UDim2.new(0, 260, 0, 40)
+ToggleFarm.Position = UDim2.new(0, 20, 0, 60)
+ToggleFarm.BackgroundColor3 = Color3.fromRGB(200, 40, 40)
+ToggleFarm.Text = "Farm: DESLIGADO"
+ToggleFarm.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToggleFarm.Font = Enum.Font.GothamBold
+ToggleFarm.TextSize = 14
+ToggleFarm.BorderSizePixel = 0
+
+local UICorner4 = Instance.new("UICorner")
+UICorner4.CornerRadius = UDim.new(0, 6)
+UICorner4.Parent = ToggleFarm
+
+-- Caixa de Texto para o Nome do Inimigo (QuestTable)
+local QuestBox = Instance.new("TextBox")
+QuestBox.Parent = MainFrame
+QuestBox.Size = UDim2.new(0, 260, 0, 35)
+QuestBox.Position = UDim2.new(0, 20, 0, 120)
+QuestBox.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+QuestBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+QuestBox.PlaceholderText = "Nome do Inimigo (ex: Bandit)"
+QuestBox.Text = CONFIG.QuestTable
+QuestBox.Font = Enum.Font.Gotham
+QuestBox.TextSize = 14
+QuestBox.BorderSizePixel = 0
+
+local UICorner5 = Instance.new("UICorner")
+UICorner5.CornerRadius = UDim.new(0, 6)
+UICorner5.Parent = QuestBox
+
+-- Caixa de Texto para o Nome da Tool
+local ToolBox = Instance.new("TextBox")
+ToolBox.Parent = MainFrame
+ToolBox.Size = UDim2.new(0, 260, 0, 35)
+ToolBox.Position = UDim2.new(0, 20, 0, 170)
+ToolBox.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+ToolBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToolBox.PlaceholderText = "Nome da Tool (ex: Combat)"
+ToolBox.Text = CONFIG.ToolName
+ToolBox.Font = Enum.Font.Gotham
+ToolBox.TextSize = 14
+ToolBox.BorderSizePixel = 0
+
+local UICorner6 = Instance.new("UICorner")
+UICorner6.CornerRadius = UDim.new(0, 6)
+UICorner6.Parent = ToolBox
+
+-- Caixa de Texto para o Raio de Busca
+local RadiusBox = Instance.new("TextBox")
+RadiusBox.Parent = MainFrame
+RadiusBox.Size = UDim2.new(0, 260, 0, 35)
+RadiusBox.Position = UDim2.new(0, 20, 0, 220)
+RadiusBox.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+RadiusBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+RadiusBox.PlaceholderText = "Raio de Busca"
+RadiusBox.Text = tostring(CONFIG.SearchRadius)
+RadiusBox.Font = Enum.Font.Gotham
+RadiusBox.TextSize = 14
+RadiusBox.BorderSizePixel = 0
+
+local UICorner7 = Instance.new("UICorner")
+UICorner7.CornerRadius = UDim.new(0, 6)
+UICorner7.Parent = RadiusBox
+
+-- Botão Salvar Configurações
+local SaveBtn = Instance.new("TextButton")
+SaveBtn.Parent = MainFrame
+SaveBtn.Size = UDim2.new(0, 260, 0, 35)
+SaveBtn.Position = UDim2.new(0, 20, 0, 270)
+SaveBtn.BackgroundColor3 = Color3.fromRGB(40, 100, 200)
+SaveBtn.Text = "Salvar Configurações"
+SaveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+SaveBtn.Font = Enum.Font.GothamBold
+SaveBtn.TextSize = 14
+SaveBtn.BorderSizePixel = 0
+
+local UICorner8 = Instance.new("UICorner")
+UICorner8.CornerRadius = UDim.new(0, 6)
+UICorner8.Parent = SaveBtn
+
+-- Créditos / Status
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Parent = MainFrame
+StatusLabel.Size = UDim2.new(1, 0, 0, 40)
+StatusLabel.Position = UDim2.new(0, 0, 1, -40)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.Text = "Status: Pronto"
+StatusLabel.TextColor3 = Color3.fromRGB(150, 150, 150)
+StatusLabel.Font = Enum.Font.Gotham
+StatusLabel.TextSize = 12
+
+-- ==================== CONEXÕES DO MENU ====================
+ToggleBtn.MouseButton1Click:Connect(function()
+    MainFrame.Visible = not MainFrame.Visible
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+    MainFrame.Visible = false
+end)
+
+ToggleFarm.MouseButton1Click:Connect(function()
+    CONFIG.Enabled = not CONFIG.Enabled
+    if CONFIG.Enabled then
+        ToggleFarm.Text = "Farm: LIGADO"
+        ToggleFarm.BackgroundColor3 = Color3.fromRGB(40, 200, 40)
+        Notify("<Color=Green>AutoFarm</Color=/> LIGADO", 3)
+    else
+        ToggleFarm.Text = "Farm: DESLIGADO"
+        ToggleFarm.BackgroundColor3 = Color3.fromRGB(200, 40, 40)
+        CurrentTarget = nil
+        Notify("<Color=Red>AutoFarm</Color=/> DESLIGADO", 3)
+    end
+end)
+
+SaveBtn.MouseButton1Click:Connect(function()
+    if QuestBox.Text ~= "" then CONFIG.QuestTable = QuestBox.Text end
+    if ToolBox.Text ~= "" then CONFIG.ToolName = ToolBox.Text end
+    local newRadius = tonumber(RadiusBox.Text)
+    if newRadius then CONFIG.SearchRadius = newRadius end
+    
+    StatusLabel.Text = "Status: Salvo com sucesso!"
+    Notify("<Color=Cyan>Configurações Salvas</Color=/>", 2)
+    
+    task.delay(2, function()
+        StatusLabel.Text = "Status: Pronto"
+    end)
+end)
+
+Notify("<Color=Cyan>Script</Color=/> carregado com sucesso!", 3)
