@@ -1,0 +1,414 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local CONFIG = {
+    Enabled = false,
+    ToolName = "Combat",
+    UpdateDelay = 0.3,
+    M1Cooldown = 0.15,
+    TweenSpeed = 5
+}
+
+local CurrentTarget = nil
+local CurrentQuestName = nil
+local CurrentEnemyName = nil
+local lastM1 = 0
+local currentCombo = 1
+local isTweening = false
+local activeTween = nil
+local lastUpdate = 0
+local questRequest = nil
+local QuestsData = nil
+local Notification = nil
+local notifiedNoTool = false
+local notifiedQuestChange = nil
+
+-- ================= NOTIFICAÇÃO (CARREGAMENTO) =================
+pcall(function()
+    local Mod = ReplicatedStorage:WaitForChild("Remotes", 5)
+    if Mod then Mod = Mod:WaitForChild("Notification", 5) 
+    else Mod = ReplicatedStorage:WaitForChild("Notification", 5) end
+    
+    if Mod then
+        Notification = require(Mod)
+        Notification:Init(LocalPlayer)
+    end
+end)
+
+-- Função para enviar as logs de forma segura
+local function Log(text, time)
+    if Notification and Notification.Notify then
+        pcall(function()
+            Notification:Notify(text, time or 4)
+        end)
+    else
+        print("[Log] " .. tostring(text))
+    end
+end
+
+-- ================= MÓDULO DE QUESTS =================
+pcall(function()
+    local Modules = ReplicatedStorage:WaitForChild("Modules", 5)
+    if Modules then
+        local Quests = Modules:WaitForChild("Quests", 5)
+        if Quests then
+            QuestsData = require(Quests)
+        end
+    end
+end)
+
+local function GetQuestRemote()
+    local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+    return Remotes and Remotes:FindFirstChild("QuestRequest")
+end
+
+local function GetLevel()
+    local level = LocalPlayer:FindFirstChild("Level")
+    return level and level.Value or 1
+end
+
+local function FindHighestQuest()
+    if not QuestsData then return nil, nil end
+    local myLevel = GetLevel()
+    local bestQuestName = nil
+    local bestEnemy = nil
+    local bestLevelReq = -1
+
+    for questGroupName, questList in pairs(QuestsData) do
+        if type(questList) == "table" then
+            for _, quest in ipairs(questList) do
+                if quest.LevelReq and quest.Task then
+                    if myLevel >= quest.LevelReq and quest.LevelReq > bestLevelReq then
+                        bestLevelReq = quest.LevelReq
+                        bestQuestName = questGroupName
+                        for enemyName, count in pairs(quest.Task) do
+                            bestEnemy = enemyName
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return bestQuestName, bestEnemy
+end
+
+local function EquipTool()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    if not backpack then return end
+    local tool = char:FindFirstChild(CONFIG.ToolName)
+    if tool and tool:IsA("Tool") then return tool end
+    local toolInBag = backpack:FindFirstChild(CONFIG.ToolName)
+    if toolInBag and toolInBag:IsA("Tool") then
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            hum:EquipTool(toolInBag)
+            return toolInBag
+        end
+    end
+end
+
+local function FindEnemy(name)
+    local char = LocalPlayer.Character
+    if not char then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local Enemies = workspace:FindFirstChild("Enemies")
+    if not Enemies then return end
+    local nearest, nearestDist = nil, 300
+    for _, Enemy in ipairs(Enemies:GetChildren()) do
+        local Hum = Enemy:FindFirstChildOfClass("Humanoid")
+        local ER = Enemy:FindFirstChild("HumanoidRootPart")
+        if Enemy.Name == name and Hum and ER and Hum.Health > 0 then
+            local d = (root.Position - ER.Position).Magnitude
+            if d < nearestDist then
+                nearest, nearestDist = Enemy, d
+            end
+        end
+    end
+    return nearest
+end
+
+local function Attack()
+    local tool = EquipTool()
+    if not tool then return end
+    local remote = tool:FindFirstChild("Remote")
+    if not remote or not remote:IsA("RemoteEvent") then return end
+    local now = os.clock()
+    if now - lastM1 < CONFIG.M1Cooldown then return end
+    lastM1 = now
+    remote:FireServer(currentCombo)
+    currentCombo += 1
+    if currentCombo > 5 then currentCombo = 1 end
+end
+
+local function FlyToTarget(target)
+    local char = LocalPlayer.Character
+    if not char or not target then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    local targetRoot = target:FindFirstChild("HumanoidRootPart")
+    if not root or not targetRoot then return end
+    if activeTween then activeTween:Cancel() end
+    isTweening = true
+    local targetPos = targetRoot.Position + Vector3.new(0, 0, 5)
+    local goal = { CFrame = CFrame.lookAt(targetPos, targetRoot.Position) }
+    activeTween = TweenService:Create(root, TweenInfo.new(CONFIG.TweenSpeed, Enum.EasingStyle.Linear), goal)
+    activeTween:Play()
+    activeTween.Completed:Connect(function()
+        isTweening = false
+    end)
+end
+
+-- ================= LOOP PRINCIPAL =================
+RunService.Heartbeat:Connect(function()
+    if not CONFIG.Enabled then return end
+    local now = os.clock()
+    if now - lastUpdate < CONFIG.UpdateDelay then return end
+    lastUpdate = now
+
+    local char = LocalPlayer.Character
+    if not char or not char:FindFirstChild("HumanoidRootPart") then return end
+
+    -- Aviso se não achou a Tool
+    if not EquipTool() and not notifiedNoTool then
+        notifiedNoTool = true
+        Log("<Color=Yellow>Atenção:</Color=/> Tool '" .. CONFIG.ToolName .. "' não encontrada!", 5)
+    elseif EquipTool() then
+        notifiedNoTool = false
+    end
+
+    local bestQuest, bestEnemy = FindHighestQuest()
+    if bestQuest and bestEnemy then
+        if bestQuest ~= CurrentQuestName then
+            CurrentQuestName = bestQuest
+            CurrentEnemyName = bestEnemy
+            notifiedQuestChange = bestQuest
+            Log("<Color=Cyan>Quest Alterada:</Color=/> " .. tostring(bestQuest) .. " (Inimigo: " .. tostring(bestEnemy) .. ")", 5)
+        end
+        questRequest = questRequest or GetQuestRemote()
+        if questRequest then
+            pcall(function()
+                questRequest:InvokeServer("StartQuest", { Table = CurrentQuestName, Number = 1 })
+            end)
+        end
+    end
+
+    EquipTool()
+    if not CurrentEnemyName then return end
+
+    local target = FindEnemy(CurrentEnemyName)
+    CurrentTarget = target
+    
+    if target then
+        local root = char:FindFirstChild("HumanoidRootPart")
+        local targetRoot = target:FindFirstChild("HumanoidRootPart")
+        if root and targetRoot then
+            local distance = (root.Position - targetRoot.Position).Magnitude
+            if distance > 10 and not isTweening then
+                FlyToTarget(target)
+            end
+            if distance <= 12 then
+                Attack()
+            end
+        end
+    end
+end)
+
+-- ================= INTERFACE GRÁFICA (MENU) =================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "AutoFarmMenu"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = PlayerGui
+
+local ToggleBtn = Instance.new("TextButton")
+ToggleBtn.Name = "ToggleBtn"
+ToggleBtn.Parent = ScreenGui
+ToggleBtn.Size = UDim2.new(0, 60, 0, 60)
+ToggleBtn.Position = UDim2.new(0, 20, 0, 100)
+ToggleBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+ToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToggleBtn.Text = "AF"
+ToggleBtn.Font = Enum.Font.GothamBold
+ToggleBtn.TextSize = 20
+ToggleBtn.BorderSizePixel = 0
+ToggleBtn.Active = true
+ToggleBtn.Draggable = true
+
+local UICorner = Instance.new("UICorner")
+UICorner.CornerRadius = UDim.new(1, 0)
+UICorner.Parent = ToggleBtn
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Parent = ScreenGui
+MainFrame.Size = UDim2.new(0, 280, 0, 320)
+MainFrame.Position = UDim2.new(0.5, -140, 0.5, -160)
+MainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+MainFrame.BorderSizePixel = 0
+MainFrame.Visible = false
+MainFrame.Active = true
+MainFrame.Draggable = true
+
+local UICorner2 = Instance.new("UICorner")
+UICorner2.CornerRadius = UDim.new(0, 10)
+UICorner2.Parent = MainFrame
+
+local Title = Instance.new("TextLabel")
+Title.Parent = MainFrame
+Title.Size = UDim2.new(1, 0, 0, 40)
+Title.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+Title.Text = "Auto Farm Quest"
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 16
+Title.BorderSizePixel = 0
+
+local UICorner3 = Instance.new("UICorner")
+UICorner3.CornerRadius = UDim.new(0, 10)
+UICorner3.Parent = Title
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Parent = Title
+CloseBtn.Size = UDim2.new(0, 40, 0, 40)
+CloseBtn.Position = UDim2.new(1, -40, 0, 0)
+CloseBtn.BackgroundTransparency = 1
+CloseBtn.Text = "X"
+CloseBtn.TextColor3 = Color3.fromRGB(255, 80, 80)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 16
+
+local ToggleFarm = Instance.new("TextButton")
+ToggleFarm.Parent = MainFrame
+ToggleFarm.Size = UDim2.new(0, 240, 0, 45)
+ToggleFarm.Position = UDim2.new(0, 20, 0, 60)
+ToggleFarm.BackgroundColor3 = Color3.fromRGB(200, 40, 40)
+ToggleFarm.Text = "Farm: DESLIGADO"
+ToggleFarm.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToggleFarm.Font = Enum.Font.GothamBold
+ToggleFarm.TextSize = 15
+ToggleFarm.BorderSizePixel = 0
+
+local UICorner4 = Instance.new("UICorner")
+UICorner4.CornerRadius = UDim.new(0, 6)
+UICorner4.Parent = ToggleFarm
+
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Parent = MainFrame
+StatusLabel.Size = UDim2.new(0, 240, 0, 40)
+StatusLabel.Position = UDim2.new(0, 20, 0, 120)
+StatusLabel.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+StatusLabel.Text = "Quest: Nenhuma"
+StatusLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+StatusLabel.Font = Enum.Font.Gotham
+StatusLabel.TextSize = 13
+StatusLabel.BorderSizePixel = 0
+
+local UICorner5 = Instance.new("UICorner")
+UICorner5.CornerRadius = UDim.new(0, 6)
+UICorner5.Parent = StatusLabel
+
+local ToolBox = Instance.new("TextBox")
+ToolBox.Parent = MainFrame
+ToolBox.Size = UDim2.new(0, 240, 0, 35)
+ToolBox.Position = UDim2.new(0, 20, 0, 180)
+ToolBox.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+ToolBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToolBox.PlaceholderText = "Nome da Tool (ex: Combat)"
+ToolBox.Text = CONFIG.ToolName
+ToolBox.Font = Enum.Font.Gotham
+ToolBox.TextSize = 14
+ToolBox.BorderSizePixel = 0
+
+local UICorner6 = Instance.new("UICorner")
+UICorner6.CornerRadius = UDim.new(0, 6)
+UICorner6.Parent = ToolBox
+
+local SpeedBox = Instance.new("TextBox")
+SpeedBox.Parent = MainFrame
+SpeedBox.Size = UDim2.new(0, 240, 0, 35)
+SpeedBox.Position = UDim2.new(0, 20, 0, 230)
+SpeedBox.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+SpeedBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+SpeedBox.PlaceholderText = "Velocidade do Voo (segundos)"
+SpeedBox.Text = tostring(CONFIG.TweenSpeed)
+SpeedBox.Font = Enum.Font.Gotham
+SpeedBox.TextSize = 14
+SpeedBox.BorderSizePixel = 0
+
+local UICorner7 = Instance.new("UICorner")
+UICorner7.CornerRadius = UDim.new(0, 6)
+UICorner7.Parent = SpeedBox
+
+local SaveBtn = Instance.new("TextButton")
+SaveBtn.Parent = MainFrame
+SaveBtn.Size = UDim2.new(0, 240, 0, 35)
+SaveBtn.Position = UDim2.new(0, 20, 0, 280)
+SaveBtn.BackgroundColor3 = Color3.fromRGB(40, 100, 200)
+SaveBtn.Text = "Salvar Configurações"
+SaveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+SaveBtn.Font = Enum.Font.GothamBold
+SaveBtn.TextSize = 14
+SaveBtn.BorderSizePixel = 0
+
+local UICorner8 = Instance.new("UICorner")
+UICorner8.CornerRadius = UDim.new(0, 6)
+UICorner8.Parent = SaveBtn
+
+-- ================= CONEXÕES DA UI =================
+ToggleBtn.MouseButton1Click:Connect(function()
+    MainFrame.Visible = not MainFrame.Visible
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+    MainFrame.Visible = false
+end)
+
+ToggleFarm.MouseButton1Click:Connect(function()
+    CONFIG.Enabled = not CONFIG.Enabled
+    if CONFIG.Enabled then
+        ToggleFarm.Text = "Farm: LIGADO"
+        ToggleFarm.BackgroundColor3 = Color3.fromRGB(40, 200, 40)
+        Log("<Color=Green>AutoFarm</Color=/> LIGADO", 3)
+    else
+        ToggleFarm.Text = "Farm: DESLIGADO"
+        ToggleFarm.BackgroundColor3 = Color3.fromRGB(200, 40, 40)
+        CurrentQuestName = nil
+        CurrentEnemyName = nil
+        if activeTween then activeTween:Cancel() end
+        isTweening = false
+        Log("<Color=Red>AutoFarm</Color=/> DESLIGADO", 3)
+    end
+end)
+
+SaveBtn.MouseButton1Click:Connect(function()
+    if ToolBox.Text ~= "" then CONFIG.ToolName = ToolBox.Text end
+    local newSpeed = tonumber(SpeedBox.Text)
+    if newSpeed and newSpeed > 0.1 then CONFIG.TweenSpeed = newSpeed end
+    
+    SaveBtn.Text = "Salvo!"
+    Log("<Color=Green>Configurações Salvas</Color=/>", 2)
+    task.delay(1.5, function()
+        SaveBtn.Text = "Salvar Configurações"
+    end)
+end)
+
+task.spawn(function()
+    while task.wait(1) do
+        if MainFrame.Visible and CONFIG.Enabled then
+            if CurrentQuestName then
+                StatusLabel.Text = "Quest: " .. tostring(CurrentQuestName) .. "\nInimigo: " .. tostring(CurrentEnemyName)
+            else
+                StatusLabel.Text = "Procurando Quest..."
+            end
+        end
+    end
+end)
+
+Log("<Color=Cyan>Sistema Carregado!</Color=/> Pressione AF para abrir o menu.", 5)
