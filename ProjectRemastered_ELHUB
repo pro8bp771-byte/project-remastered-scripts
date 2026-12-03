@@ -1,0 +1,147 @@
+local Players=game:GetService("Players")
+local RS=game:GetService("ReplicatedStorage")
+local Run=game:GetService("RunService")
+local TS=game:GetService("TweenService")
+
+local LP=Players.LocalPlayer
+local FSea=75616037906915
+local Max=675
+local QRemote,QData,CQ,CE,lastQ
+local lastM1,combo,lastUpd,pAng,pat,twn=0,1,0,0,false,nil
+
+pcall(function()
+    local M=RS:WaitForChild("Modules",5)
+    local Q=M and M:WaitForChild("Quests",5)
+    if Q then QData=require(Q) end
+    QRemote=RS:WaitForChild("Remotes",5):WaitForChild("QuestRequest",5)
+end)
+
+local function lvl() local l=LP:FindFirstChild("Level"); return l and l.Value or 1 end
+
+local function equip()
+    local c,b=LP.Character,LP:FindFirstChild("Backpack")
+    if not(c and b) then return end
+    local t=c:FindFirstChild("Combat") or b:FindFirstChild("Combat")
+    if t and t:IsA("Tool") then
+        if t.Parent==b then local h=c:FindFirstChildOfClass("Humanoid"); if h then h:EquipTool(t) end end
+        return t
+    end
+end
+
+local function bestQ()
+    if not QData then return end
+    local ml,isF,mx=lvl(),game.PlaceId==FSea,game.PlaceId==FSea and Max or math.huge
+    local bq,be,hr=nil,nil,-1
+    for g,l in pairs(QData) do
+        if type(l)=="table" then
+            for i,q in ipairs(l) do
+                if q.LevelReq and q.Task and ml>=q.LevelReq and q.LevelReq>hr and q.LevelReq<=mx then
+                    local en,ec=nil,0
+                    for n,c in pairs(q.Task) do en,ec=n,c break end
+                    if ec>1 then hr,bq,be=q.LevelReq,g,en end
+                end
+            end
+        end
+    end
+    return bq,be
+end
+
+local function findE(name)
+    local c=LP.Character
+    local r=c and c:FindFirstChild("HumanoidRootPart")
+    local E=workspace:FindFirstChild("Enemies")
+    if not(r and E) then return end
+    local n,nd,f,fd=nil,math.huge,nil,math.huge
+    for _,e in ipairs(E:GetChildren()) do
+        local h,er=e:FindFirstChildOfClass("Humanoid"),e:FindFirstChild("HumanoidRootPart")
+        if h and er and h.Health>0 then
+            local d=(r.Position-er.Position).Magnitude
+            if e.Name==name then if d<nd then n,nd=e,d end
+            elseif string.match(e.Name,"^"..name.."%d+$") then if d<fd then f,fd=e,d end end
+        end
+    end
+    return n or f
+end
+
+local function spawnP(name)
+    local o=workspace:FindFirstChild("_WorldOrigin")
+    local s=o and o:FindFirstChild("EnemySpawns")
+    if not s then return end
+    for _,v in ipairs(s:GetDescendants()) do
+        if (v:IsA("BasePart") or v:IsA("Attachment")) and string.find(v.Name,name) then
+            return v.Position
+        end
+    end
+end
+
+local function atk()
+    local t=equip()
+    if not t then return end
+    local r=t:FindFirstChild("Remote")
+    if not(r and r:IsA("RemoteEvent")) then return end
+    local n=os.clock()
+    if n-lastM1<0.1 then return end
+    lastM1=n
+    r:FireServer(combo)
+    combo=combo%5+1
+end
+
+local function tp(t)
+    local c=LP.Character
+    local r=c and c:FindFirstChild("HumanoidRootPart")
+    local tr=t and t:FindFirstChild("HumanoidRootPart")
+    if r and tr then r.CFrame=CFrame.lookAt(tr.Position+Vector3.new(0,10,0),tr.Position) end
+end
+
+local function patAround(n)
+    local c=LP.Character
+    if not c or pat then return end
+    local r=c:FindFirstChild("HumanoidRootPart")
+    if not r then return end
+    pat=true
+    local ctr=spawnP(n) or r.Position
+    pAng=(pAng+1.5)%(math.pi*2)
+    local off=Vector3.new(math.cos(pAng)*15,0,math.sin(pAng)*15)
+    if twn then twn:Cancel() end
+    twn=TS:Create(r,TweenInfo.new(0.5,Enum.EasingStyle.Linear),{CFrame=CFrame.new(ctr+off)})
+    twn:Play()
+    twn.Completed:Connect(function() pat,twn=false,nil end)
+end
+
+Run.Heartbeat:Connect(function()
+    local n=os.clock()
+    if n-lastUpd<0.1 then return end
+    lastUpd=n
+    local c=LP.Character
+    if not(c and c:FindFirstChild("HumanoidRootPart")) then return end
+    equip()
+    local bq,be=bestQ()
+    if not(bq and be) then return end
+    if bq~=CQ then CQ,CE=bq,be end
+    if QRemote and CQ~=lastQ then
+        local i=1
+        while true do
+            local s=QuestData and QuestData[CQ] and QuestData[CQ][i]
+            if not s or s.Name==CE then break end
+            i=i+1
+        end
+        pcall(function() QRemote:InvokeServer("StartQuest",{Table=CQ,Number=i}) end)
+        lastQ=CQ
+    end
+    local t=findE(CE)
+    if t then
+        if twn then twn:Cancel() end
+        pat=false
+        local r,tr=c:FindFirstChild("HumanoidRootPart"),t:FindFirstChild("HumanoidRootPart")
+        if r and tr then
+            local d=(r.Position-tr.Position).Magnitude
+            if d>12 then tp(t) end
+            if d<=15 then atk() end
+        end
+    else
+        if CQ==lastQ then lastQ=nil end
+        patAround(CE)
+    end
+end)
+
+print("[Delta] AutoFarm ON")
